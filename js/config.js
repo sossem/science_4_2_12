@@ -12,6 +12,9 @@ window.APP_CONFIG = {
   // ⑤ 답장 쓰기: 다음 단계로 가려면 써야 하는 최소 글자 수 (기본 40, 띄어쓰기 제외)
   minReplyLength: 40,
 
+  // ⑥ 보너스 게임: 한 판의 시간(초) (기본 45)
+  gameSeconds: 45,
+
   // 시작 화면에서 이름을 꼭 쓰게 할지 (true: 꼭 써야 함, false: 번호만 써도 됨)
   requireName: true,
 

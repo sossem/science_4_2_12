@@ -7,6 +7,8 @@
   var CFG = window.APP_CONFIG;
   var DATA = window.APP_DATA;
   var ART = window.APP_ART;
+  var NEWS = window.APP_NEWS;
+  var QUIZ = window.APP_QUIZ;
 
   var STEPS = [
     { key: 'start', label: '시작' },
@@ -15,6 +17,7 @@
     { key: 'match', label: '③ 예 알아보기' },
     { key: 'scrap', label: '④ 사례 찾기' },
     { key: 'reply', label: '⑤ 답장 쓰기' },
+    { key: 'quiz', label: '⑥ 퀴즈 게임' },
     { key: 'finish', label: '마무리' }
   ];
 
@@ -31,6 +34,8 @@
       match: { placed: {}, tries: {}, first: {}, done: false, bank: null },
       scraps: [],           // { kind, when, where, what, source }
       reply: { letter: '', text: '' },
+      quiz: { res: {}, tries: {}, idx: 0, phase: 'main', retry: [], retryIdx: 0, retryRes: {}, done: false, first: null, passed: false },
+      game: { best: 0, plays: 0, last: null },
       learned: ''
     };
   }
@@ -123,6 +128,9 @@
       var more = CFG.minReplyLength - textLen(state.reply.text);
       if (more > 0) return more + '글자 더 쓰면 다음으로 갈 수 있어요.';
     }
+    if (key === 'quiz' && !state.quiz.done && !state.quiz.passed) {
+      return '퀴즈를 끝까지 풀면 마무리로 갈 수 있어요. (남은 문제 ' + quizLeft() + '개)';
+    }
     return '';
   }
 
@@ -133,6 +141,7 @@
 
   function go(step) {
     if (step < 0 || step >= STEPS.length) return;
+    stopGame();
     state.step = step;
     if (step > state.maxStep) state.maxStep = step;
     save();
@@ -221,7 +230,8 @@
         '<li><b>용어 살펴보기</b> 기후변화와 관련된 말을 알아봐요.</li>' +
         '<li><b>예 알아보기</b> 그림 카드에 알맞은 제목을 붙여요.</li>' +
         '<li><b>사례 찾기</b> 최근에 일어난 사례를 ' + CFG.minScraps + '개 이상 찾아요.</li>' +
-        '<li><b>답장 쓰기</b> 편지 한 통을 골라 답장을 써요.</li></ol>' +
+        '<li><b>답장 쓰기</b> 편지 한 통을 골라 답장을 써요.</li>' +
+        '<li><b>퀴즈 게임</b> 퀴즈를 풀고 보너스 게임에 도전해요.</li></ol>' +
         '<p class="hint-line" id="block-reason" aria-live="polite">' + esc(blockReason('start')) + '</p>' +
         '<div class="start-actions">' +
         '<button type="button" class="btn primary big" id="s-go"' + (blockReason('start') ? ' disabled' : '') + '>' +
@@ -442,8 +452,12 @@
     html: function () {
       var n = state.scraps.length;
       return '<h2>④ 최근에 일어난 기후변화 사례 찾기</h2>' +
-        '<p class="guide">스마트 기기로 사례를 찾아 스크랩해요. 찾은 곳(출처)을 꼭 밝혀요.</p>' +
-        '<div class="scrap-layout"><div class="card scrap-form">' +
+        '<p class="guide">기후 신문을 읽거나 스마트 기기로 사례를 찾아 스크랩해요. 찾은 곳(출처)을 꼭 밝혀요.</p>' +
+        '<div class="scrap-tabs" role="tablist">' +
+        '<button type="button" role="tab" class="tab" data-tab="paper" aria-selected="' + (scrapTab === 'paper') + '">📰 기후 신문 읽기</button>' +
+        '<button type="button" role="tab" class="tab" data-tab="self" aria-selected="' + (scrapTab === 'self') + '">🔎 직접 찾기</button></div>' +
+        '<div class="scrap-layout">' +
+        (scrapTab === 'paper' ? paperHtml() : '<div class="card scrap-form">' +
         '<div class="search-words"><span>이렇게 찾아봐요:</span> ' + DATA.searchWords.map(function (w) { return '<span class="kw">' + esc(w) + '</span>'; }).join(' ') + '</div>' +
         '<div class="tip small">🔎 믿을 만한 곳(기상청, 방송사, 신문사 누리집 등)에서 찾았는지 확인해요.</div>' +
         '<fieldset class="field"><legend>1. 어떤 현상인가요?</legend><div class="kind-chips">' +
@@ -455,7 +469,7 @@
         '<label class="field"><span>4. 어떤 일이 있었나요?</span><textarea id="sc-what" rows="3" maxlength="200" placeholder="예) 다른 해보다 무더운 날이 더 많았어요.">' + esc(scrapDraft.what) + '</textarea></label>' +
         '<label class="field"><span>5. 출처 (찾은 곳)</span><input id="sc-source" type="text" maxlength="60" value="' + esc(scrapDraft.source) + '" placeholder="예) ○○방송 누리집 뉴스"></label>' +
         '<p class="feedback" id="scrap-fb" aria-live="polite"></p>' +
-        '<button type="button" class="btn primary" id="sc-add">스크랩</button></div>' +
+        '<button type="button" class="btn primary" id="sc-add">스크랩</button></div>') +
         '<div class="scrap-list"><h3>나의 스크랩 <span class="count">' + n + '개</span></h3>' +
         (n ? state.scraps.map(scrapCard).join('') : '<p class="empty">아직 스크랩한 사례가 없어요.</p>') +
         (n >= CFG.minScraps ? '<p class="small-note">더 찾았다면 계속 스크랩해도 좋아요.</p>' : '') +
@@ -463,6 +477,20 @@
         navButtons('scrap');
     },
     bind: function () {
+      $all('[data-tab]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          scrapTab = b.getAttribute('data-tab'); render();
+          var nb = $('[data-tab="' + scrapTab + '"]'); if (nb) nb.focus();
+        });
+      });
+      $all('[data-del]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          if (!window.confirm('이 스크랩을 지울까요?')) return;
+          state.scraps.splice(Number(b.getAttribute('data-del')), 1);
+          save(); render();
+        });
+      });
+      if (scrapTab === 'paper') { bindPaper(); return; }
       $all('[data-kind]').forEach(function (b) {
         b.addEventListener('click', function () {
           scrapDraft.kind = b.getAttribute('data-kind');
@@ -489,18 +517,112 @@
         save(); render();
         say($('#scrap-fb'), '<span aria-hidden="true">○</span> 스크랩했어요.', 'good');
       });
-      $all('[data-del]').forEach(function (b) {
-        b.addEventListener('click', function () {
-          if (!window.confirm('이 스크랩을 지울까요?')) return;
-          state.scraps.splice(Number(b.getAttribute('data-del')), 1);
-          save(); render();
-        });
-      });
     }
   };
 
+  /* ④-1 기후 신문 읽기 (data/news.js) */
+
+  var scrapTab = 'paper';
+  var openArticle = null;
+  var newsDraft = {};   // 기사 id -> { tries, picked, kind, result, what, msg, msgKind }
+
+  function articleById(id) { return NEWS.articles.filter(function (a) { return a.id === id; })[0]; }
+  function isScrapped(id) { return state.scraps.some(function (s) { return s.articleId === id; }); }
+
+  function paperHtml() {
+    return '<div class="paper">' +
+      '<div class="paper-masthead"><p class="paper-name">' + esc(NEWS.paper) + '</p>' +
+      '<p class="paper-notice">' + esc(NEWS.notice) + '</p></div>' +
+      '<p class="small-note paper-how">① 기사 제목을 눌러 읽어요. ② 어떤 현상인지 골라요. ③ 한 줄로 정리해 스크랩해요.</p>' +
+      NEWS.articles.map(articleHtml).join('') + '</div>';
+  }
+
+  function articleHtml(a) {
+    var open = openArticle === a.id;
+    var done = isScrapped(a.id);
+    var d = newsDraft[a.id] || {};
+    var html = '<article class="news-card' + (open ? ' is-open' : '') + (done ? ' is-scrapped' : '') + '" id="news-' + a.id + '">' +
+      '<button type="button" class="news-head" data-news="' + a.id + '" aria-expanded="' + open + '">' +
+      '<span class="news-emoji" aria-hidden="true">' + a.emoji + '</span>' +
+      '<span class="news-title">' + esc(a.headline) + '</span>' +
+      '<span class="news-badge">' + (done ? '✓ 스크랩함' : open ? '접기' : '읽기') + '</span></button>';
+    if (!open) return html + '</article>';
+    html += '<div class="news-body">' + a.body.map(function (p) { return '<p>' + esc(p) + '</p>'; }).join('') +
+      '<p class="news-src">' + esc(NEWS.paper) + ' (학습용 기사)</p></div>';
+    if (done) return html + '<p class="feedback good"><span aria-hidden="true">○</span> 스크랩한 기사예요. 오른쪽 "나의 스크랩"에서 볼 수 있어요.</p></article>';
+    var kinds = DATA.scrapKinds.filter(function (k) { return k !== '기타'; });
+    html += '<div class="news-scrap">' +
+      '<fieldset class="field"><legend>1. 기사 속 현상은 무엇인가요?</legend><div class="kind-chips">' +
+      kinds.map(function (k) {
+        var cls = d.kind && k === a.kind ? ' is-right' : (d.picked === k && k !== a.kind ? ' is-wrong' : '');
+        var mark = cls === ' is-right' ? '○ ' : cls === ' is-wrong' ? '✕ ' : '';
+        return '<button type="button" class="chip' + cls + '" data-akind="' + esc(k) + '"' + (d.kind ? ' disabled' : '') + '>' + mark + esc(k) + '</button>';
+      }).join('') + '</div></fieldset>' +
+      '<p class="feedback ' + (d.msgKind || '') + '" aria-live="polite">' + (d.msg || '') + '</p>';
+    if (d.kind) {
+      html += '<p class="news-meta">언제: <b>' + esc(a.when) + '</b> · 어디서: <b>' + esc(a.where) + '</b></p>' +
+        '<label class="field"><span>2. 어떤 일이 있었는지 내 말로 한 줄 정리해요</span>' +
+        '<textarea id="news-what" rows="2" maxlength="150" placeholder="' + esc(a.summary) + '">' + esc(d.what || '') + '</textarea></label>' +
+        '<p class="feedback" id="news-fb" aria-live="polite"></p>' +
+        '<button type="button" class="btn primary" id="news-add">스크랩</button>';
+    }
+    return html + '</div></article>';
+  }
+
+  function bindPaper() {
+    $all('[data-news]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var id = b.getAttribute('data-news');
+        openArticle = openArticle === id ? null : id;
+        render();
+        var el = $('#news-' + id);
+        if (el) { el.scrollIntoView({ block: 'start', behavior: 'smooth' }); var h = $('.news-head', el); if (h) h.focus({ preventScroll: true }); }
+      });
+    });
+    if (!openArticle) return;
+    var a = articleById(openArticle);
+    var d = newsDraft[a.id] || (newsDraft[a.id] = { tries: 0 });
+    $all('[data-akind]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var k = b.getAttribute('data-akind');
+        d.picked = k;
+        if (k === a.kind) {
+          d.kind = a.kind; d.result = d.tries ? 'second' : 'first';
+          d.msg = '<span aria-hidden="true">○</span> 맞아요! 이 기사는 ' + esc(a.kind) + '에 대한 기사예요.'; d.msgKind = 'good';
+        } else {
+          d.tries += 1;
+          if (d.tries >= 2) {
+            d.kind = a.kind; d.result = 'shown';
+            d.msg = '정답은 "' + esc(a.kind) + '"' + ieyo(a.kind) + '. 기사를 다시 읽고 ' + esc(a.kind) + '에 대한 문장을 찾아봐요.'; d.msgKind = 'info';
+          } else {
+            d.msg = '다시 생각해 봐요. ' + esc(a.hint); d.msgKind = 'hint';
+          }
+        }
+        render();
+        var t = $('#news-what') || $('#news-' + a.id + ' .feedback');
+        if (t) t.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      });
+    });
+    var ta = $('#news-what');
+    if (ta) ta.addEventListener('input', function () { d.what = ta.value; });
+    var add = $('#news-add');
+    if (add) add.addEventListener('click', function () {
+      var what = String(d.what || '').trim();
+      if (!what) { say($('#news-fb'), '2번 칸이 비어 있어요. 기사에서 어떤 일이 있었는지 한 줄로 써 봐요.', 'hint'); ta.focus(); return; }
+      if (textLen(what) < 8) { say($('#news-fb'), '조금 더 자세히 써 봐요. 무슨 일이 있었는지 한 문장으로 써요.', 'hint'); ta.focus(); return; }
+      state.scraps.push({
+        kind: a.kind, when: a.when, where: a.where, what: what,
+        source: NEWS.paper + ' 「' + a.headline + '」 (학습용 기사)',
+        articleId: a.id, kindResult: d.result
+      });
+      delete newsDraft[a.id];
+      save(); render();
+    });
+  }
+
   function scrapCard(s, i) {
-    return '<div class="scrap-card"><p class="scrap-head"><span class="kind-tag kind-' + esc(s.kind) + '">' + esc(s.kind) + '</span> ' +
+    return '<div class="scrap-card"><p class="scrap-head">' + (s.articleId ? '<span aria-hidden="true">📰</span> ' : '') +
+      '<span class="kind-tag kind-' + esc(s.kind) + '">' + esc(s.kind) + '</span> ' +
       esc(s.when) + ' · ' + esc(s.where) + '</p><p>' + esc(s.what) + '</p>' +
       '<p class="src">출처: ' + esc(s.source) + '</p>' +
       '<button type="button" class="btn ghost small-btn" data-del="' + i + '">지우기</button></div>';
@@ -566,6 +688,229 @@
     c.textContent = '지금 ' + n + '글자 (띄어쓰기 빼고)' + (n >= CFG.minReplyLength ? ' ✓' : ' / ' + CFG.minReplyLength + '글자 넘게 써요');
   }
 
+  // ⑥ 퀴즈 게임 (data/quiz.js)
+  var qUI = {};   // 지금 문제의 화면 상태: { picked, msg, kind, answered }
+
+  function quizChoices(q) { return q.type === 'ox' ? ['○ 맞아요', '✕ 아니에요'] : q.choices; }
+  function quizAnswer(q) { return q.type === 'ox' ? (q.answer ? 0 : 1) : q.answer; }
+
+  function quizLeft() {
+    var z = state.quiz, n = QUIZ.questions.length;
+    if (z.done) return 0;
+    if (z.phase === 'retry') return z.retry.length - z.retryIdx - (qUI.answered ? 1 : 0);
+    return n - Object.keys(z.res).length + 0;
+  }
+
+  function firstCount() {
+    var z = state.quiz;
+    return QUIZ.questions.filter(function (q, i) { return z.res[i] === 'first'; }).length;
+  }
+
+  SCREENS.quiz = {
+    html: function () {
+      var z = state.quiz, n = QUIZ.questions.length;
+      var body;
+      if (z.done) {
+        var first = z.first == null ? firstCount() : z.first;
+        body = '<div class="card quiz-done">' +
+          '<p class="quiz-score">🏅 처음 풀 때 한 번에 맞힌 문제: <b>' + first + '개</b> / ' + n + '개</p>' +
+          '<p>' + (first === n ? '모든 문제를 한 번에 맞혔어요. 대단해요!' : '틀렸던 문제도 다시 풀어 보았어요. 끝까지 잘했어요.') + '</p>' +
+          '<button type="button" class="btn ghost" id="quiz-again">퀴즈 다시 풀기</button> <span class="small-note">다시 풀어도 처음 기록은 남아요.</span></div>' +
+          '<div class="card game" id="game">' + gameHtml() + '</div>';
+      } else {
+        var idx = z.phase === 'retry' ? z.retry[z.retryIdx] : z.idx;
+        var q = QUIZ.questions[idx];
+        var ans = quizAnswer(q);
+        var label = z.phase === 'retry'
+          ? '틀렸던 문제 다시 풀기 ' + (z.retryIdx + 1) + ' / ' + z.retry.length
+          : '문제 ' + (z.idx + 1) + ' / ' + n;
+        var pct = z.phase === 'retry' ? (z.retryIdx / z.retry.length) : (z.idx / n);
+        body = '<div class="card quiz-card">' +
+          '<div class="quiz-top"><span class="quiz-label">' + esc(label) + '</span>' +
+          '<span class="quiz-type">' + (q.type === 'ox' ? '○✕ 퀴즈' : '고르기 퀴즈') + '</span></div>' +
+          '<div class="quiz-bar" aria-hidden="true"><span style="transform:scaleX(' + pct.toFixed(3) + ')"></span></div>' +
+          '<p class="quiz-q">' + esc(q.q) + '</p>' +
+          '<div class="choices' + (q.type === 'ox' ? ' ox' : '') + '">' + quizChoices(q).map(function (c, i) {
+            var cls = '', mark = '';
+            if (qUI.answered && i === ans) { cls = 'is-right'; mark = q.type === 'ox' ? '' : '<span class="mark" aria-hidden="true">○</span> '; }
+            else if (qUI.picked === i) { cls = 'is-wrong'; mark = q.type === 'ox' ? '' : '<span class="mark" aria-hidden="true">✕</span> '; }
+            return '<button type="button" class="choice ' + cls + '" data-q="' + i + '"' + (qUI.answered ? ' disabled' : '') + '>' + mark + esc(c) + '</button>';
+          }).join('') + '</div>' +
+          '<p class="feedback ' + (qUI.kind || '') + '" aria-live="polite">' + (qUI.msg || '') + '</p>' +
+          (qUI.answered ? '<button type="button" class="btn primary" id="quiz-next">' + quizNextLabel() + '</button>' : '') +
+          '</div>';
+      }
+      return '<h2>⑥ 퀴즈 게임</h2>' +
+        '<p class="guide">오늘 배운 것을 퀴즈로 확인해요. 퀴즈를 다 풀면 보너스 게임에 도전할 수 있어요.</p>' +
+        body + navButtons('quiz');
+    },
+    bind: function () {
+      $all('[data-q]').forEach(function (b) {
+        b.addEventListener('click', function () { answerQuiz(Number(b.getAttribute('data-q'))); });
+      });
+      var nx = $('#quiz-next');
+      if (nx) nx.addEventListener('click', nextQuiz);
+      var ag = $('#quiz-again');
+      if (ag) ag.addEventListener('click', function () {
+        var z = state.quiz;
+        if (z.first == null) z.first = firstCount();
+        z.res = {}; z.tries = {}; z.idx = 0; z.phase = 'main'; z.retry = []; z.retryIdx = 0; z.retryRes = {}; z.done = false;
+        qUI = {}; stopGame(); G = null;
+        save(); render();
+      });
+      if (state.quiz.done) bindGame();
+    }
+  };
+
+  function quizNextLabel() {
+    var z = state.quiz, n = QUIZ.questions.length;
+    if (z.phase === 'main' && z.idx < n - 1) return '다음 문제';
+    if (z.phase === 'retry' && z.retryIdx < z.retry.length - 1) return '다음 문제';
+    if (z.phase === 'main' && QUIZ.questions.some(function (q, i) { return z.res[i] !== 'first'; })) return '틀렸던 문제 다시 풀기';
+    return '결과 보기';
+  }
+
+  function answerQuiz(i) {
+    var z = state.quiz;
+    if (qUI.answered) return;
+    var idx = z.phase === 'retry' ? z.retry[z.retryIdx] : z.idx;
+    var q = QUIZ.questions[idx];
+    var ans = quizAnswer(q);
+    var answerText = q.type === 'ox' ? (q.answer ? '○' : '✕') : quizChoices(q)[ans];
+    if (z.phase === 'retry') {
+      qUI.answered = true;
+      if (i === ans) { z.retryRes[idx] = 'ok'; qUI.msg = '<span aria-hidden="true">○</span> 맞아요! ' + esc(q.explain); qUI.kind = 'good'; }
+      else { z.retryRes[idx] = 'no'; qUI.picked = i; qUI.msg = '정답은 "' + esc(answerText) + '"' + ieyo(answerText) + '. ' + esc(q.explain); qUI.kind = 'info'; }
+    } else if (i === ans) {
+      z.res[idx] = z.tries[idx] ? 'second' : 'first';
+      qUI.answered = true; qUI.msg = '<span aria-hidden="true">○</span> 맞아요! ' + esc(q.explain); qUI.kind = 'good';
+    } else {
+      z.tries[idx] = (z.tries[idx] || 0) + 1;
+      qUI.picked = i;
+      if (z.tries[idx] >= 2) {
+        z.res[idx] = 'shown'; qUI.answered = true;
+        qUI.msg = '정답은 "' + esc(answerText) + '"' + ieyo(answerText) + '. ' + esc(q.explain); qUI.kind = 'info';
+      } else {
+        qUI.msg = '다시 생각해 봐요. ' + esc(q.hint); qUI.kind = 'hint';
+      }
+    }
+    save(); render();
+    var f = $('#quiz-next') || $('.quiz-card .feedback');
+    if (f) f.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if ($('#quiz-next')) $('#quiz-next').focus({ preventScroll: true });
+  }
+
+  function nextQuiz() {
+    var z = state.quiz, n = QUIZ.questions.length;
+    qUI = {};
+    if (z.phase === 'main') {
+      if (z.idx < n - 1) { z.idx += 1; }
+      else {
+        z.retry = QUIZ.questions.map(function (q, i) { return i; }).filter(function (i) { return z.res[i] !== 'first'; });
+        if (z.retry.length) { z.phase = 'retry'; z.retryIdx = 0; }
+        else { z.done = true; }
+      }
+    } else if (z.retryIdx < z.retry.length - 1) {
+      z.retryIdx += 1;
+    } else {
+      z.done = true;
+    }
+    if (z.done && z.first == null) z.first = firstCount();
+    if (z.done) z.passed = true;
+    save(); render();
+    var h = $('.quiz-q') || $('.quiz-done');
+    if (h) h.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  /* 보너스 게임: 기후 신호 분류 */
+  var G = null;   // { running, left, score, miss, order, pos, msg, kind, finished, newBest }
+
+  function stopGame() {
+    if (G && G.timer) { clearInterval(G.timer); G.timer = null; }
+    if (G) G.running = false;
+  }
+
+  function binLabel(id) { return QUIZ.gameBins.filter(function (b) { return b.id === id; })[0].label; }
+
+  function gameHtml() {
+    var best = state.game.best;
+    var head = '<h3>🎮 보너스 게임: 기후 신호 분류</h3>';
+    if (!G || (!G.running && !G.finished)) {
+      return head + '<p>카드에 나온 일이 어떤 현상인지 알맞은 칸을 눌러요. 시간은 <b>' + CFG.gameSeconds + '초</b>예요.</p>' +
+        '<p class="small-note">내 최고 기록: ' + best + '개</p>' +
+        '<button type="button" class="btn primary big" id="game-start">게임 시작</button>';
+    }
+    if (G.finished) {
+      return head + '<p class="game-result">⏰ 시간 끝! <b>' + G.score + '개</b> 맞혔어요.</p>' +
+        '<p>' + (G.newBest ? '내 최고 기록을 새로 세웠어요!' : '내 최고 기록은 ' + best + '개예요. 한 번 더 도전해 볼까요?') + '</p>' +
+        '<button type="button" class="btn primary" id="game-start">한 번 더</button>';
+    }
+    var card = QUIZ.gameCards[G.order[G.pos % G.order.length]];
+    return head +
+      '<div class="game-top"><span class="game-time" id="game-time">⏱ 남은 시간 ' + G.left + '초</span>' +
+      '<span class="game-score">맞힌 수 <b>' + G.score + '</b>개</span></div>' +
+      '<div class="game-timebar" aria-hidden="true"><span id="game-timebar" style="transform:scaleX(' + (G.left / CFG.gameSeconds).toFixed(3) + ')"></span></div>' +
+      '<p class="game-card" id="game-card">' + esc(card.text) + '</p>' +
+      '<div class="game-bins">' + QUIZ.gameBins.map(function (b) {
+        return '<button type="button" class="bin bin-' + b.id + '" data-bin="' + b.id + '"><span aria-hidden="true">' + b.emoji + '</span> ' + esc(b.label) + '</button>';
+      }).join('') + '</div>' +
+      '<p class="feedback ' + (G.kind || '') + '" aria-live="polite">' + (G.msg || '') + '</p>';
+  }
+
+  function drawGame() {
+    var box = $('#game');
+    if (!box) return;
+    box.innerHTML = gameHtml();
+    bindGame();
+  }
+
+  function bindGame() {
+    var st = $('#game-start');
+    if (st) st.addEventListener('click', startGame);
+    $all('[data-bin]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        if (!G || !G.running) return;
+        var card = QUIZ.gameCards[G.order[G.pos % G.order.length]];
+        var pick = b.getAttribute('data-bin');
+        if (pick === card.kind) {
+          G.score += 1; G.msg = '<span aria-hidden="true">○</span> 맞아요! ' + esc(binLabel(card.kind)); G.kind = 'good';
+        } else {
+          G.miss += 1; G.msg = '<span aria-hidden="true">✕</span> "' + esc(card.text) + '"는 ' + esc(binLabel(card.kind)) + ' 칸이에요.'; G.kind = 'hint';
+        }
+        G.pos += 1;
+        if (G.pos % G.order.length === 0) G.order = shuffle(G.order);
+        drawGame();
+        var nb = $('[data-bin="' + pick + '"]'); if (nb) nb.focus({ preventScroll: true });
+      });
+    });
+  }
+
+  function startGame() {
+    stopGame();
+    G = { running: true, finished: false, left: CFG.gameSeconds, score: 0, miss: 0, pos: 0, msg: '', kind: '',
+      order: shuffle(QUIZ.gameCards.map(function (c, i) { return i; })) };
+    drawGame();
+    var box = $('#game'); if (box) box.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    G.timer = setInterval(function () {
+      if (!G || !G.running) return;
+      G.left -= 1;
+      if (G.left <= 0) { endGame(); return; }
+      var t = $('#game-time'); if (t) t.textContent = '⏱ 남은 시간 ' + G.left + '초';
+      var bar = $('#game-timebar'); if (bar) bar.style.transform = 'scaleX(' + (G.left / CFG.gameSeconds).toFixed(3) + ')';
+    }, 1000);
+  }
+
+  function endGame() {
+    stopGame();
+    G.finished = true;
+    G.newBest = G.score > state.game.best;
+    if (G.newBest) state.game.best = G.score;
+    state.game.plays += 1;
+    state.game.last = G.score;
+    save();
+    drawGame();
+  }
+
   // 마무리
   SCREENS.finish = {
     html: function () {
@@ -589,6 +934,10 @@
           return '<li><b>[' + esc(s.kind) + ']</b> ' + esc(s.when) + ' · ' + esc(s.where) + ': ' + esc(s.what) + ' <span class="src">(출처: ' + esc(s.source) + ')</span></li>';
         }).join('') + '</ul></section>' +
         '<section><h4>⑤ ' + (lt ? esc(lt.from) + '에게 쓴 답장' : '답장') + '</h4><p class="reply-print">' + esc(state.reply.text).replace(/\n/g, '<br>') + '</p></section>' +
+        '<section><h4>⑥ 퀴즈 게임</h4><ul>' +
+        '<li>퀴즈: ' + (state.quiz.first == null ? '아직 안 했어요' : '처음 풀 때 한 번에 맞힌 문제 ' + state.quiz.first + '개 / ' + QUIZ.questions.length + '개') + '</li>' +
+        '<li>보너스 게임: ' + (state.game.plays ? '내 최고 기록 ' + state.game.best + '개 (' + state.game.plays + '번 도전)' : '도전하지 않았어요') + '</li>' +
+        '</ul></section>' +
         '<section class="learned"><h4>오늘 알게 된 점 한 줄</h4>' +
         '<label for="learned" class="q">기후가 변했다는 것을 어떻게 알 수 있나요?</label>' +
         '<textarea id="learned" rows="2" maxlength="150" placeholder="예) 예년과 비교해 무더위가 더 길어진 것으로 알 수 있어요.">' + esc(state.learned) + '</textarea>' +
@@ -626,6 +975,8 @@
         state = freshState();
         scrapDraft = { kind: '', when: '', where: '', what: '', source: '' };
         lastMatchMsg = { html: '', kind: '' };
+        stopGame(); G = null; qUI = {};
+        newsDraft = {}; openArticle = null; scrapTab = 'paper';
         try { localStorage.removeItem(CFG.storageKey); } catch (e) { /* 무시 */ }
         render();
       });
